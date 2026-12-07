@@ -1,3 +1,13 @@
+"""
+File: face_outline.py
+Project: Rubik's Cube Face Detection
+Course: ECE 4554
+Author: Artur Primo
+Modified by: Marina Yamamoto Borges in December 7, 2026
+Date: December 6, 2026
+Description: Detect and outline a Rubik's Cube face in an image.
+"""
+
 import argparse
 from pathlib import Path
 import cv2
@@ -6,15 +16,16 @@ import numpy as np
 
 def find_cube_silhouette(gray):
 
-    #estimate the brightness of a plain background
+    #estimate background brightness from the image border.
     frame_edges = np.concatenate((gray[0], gray[-1], gray[:, 0], gray[:, -1]))
-    background = float(np.median(frame_edges)) #median brightness
-    #darker than 150, give up.
-    if background < 150:
-        return None
+    background = float(np.median(frame_edges))
 
-    #create a foreground mask
-    mask = cv2.inRange(gray, 0, int(background - 40))
+    #select pixels that contrast with the background, regardless of polarity.
+    if background < 150:
+        mask = cv2.inRange(gray, min(255, int(background + 40)), 255)
+    else:
+        mask = cv2.inRange(gray, 0, max(0, int(background - 40)))
+
     kernel_size = max(3, 2 * round(0.006 * min(gray.shape)) + 1) #making kernel scale with image
     kernel = np.ones((kernel_size, kernel_size), dtype=np.uint8)
     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
@@ -37,8 +48,9 @@ def find_cube_silhouette(gray):
         return None
 
     perimeter = cv2.arcLength(hull, True) #True tells that outline is closed of hull
-    #1.8% tells how much of the simplified outline can deviate from the original one
     polygon = cv2.approxPolyDP(hull, 0.018 * perimeter, True) 
+    if len(polygon) not in (4, 6):
+        polygon = cv2.approxPolyDP(hull, 0.04 * perimeter, True)
     return polygon.reshape(-1, 2) #making each row (x, y)
 
 
@@ -127,7 +139,7 @@ def detect_outline(image):
     working_size = (max(1, round(width * scale)), max(1, round(height * scale)))
     resized = cv2.resize(image, working_size, interpolation=cv2.INTER_AREA)
     gray = cv2.cvtColor(resized, cv2.COLOR_BGR2GRAY)
-    edges = cv2.Canny(cv2.GaussianBlur(gray, (5, 5), 0), 50, 150)
+    edges = cv2.Canny(cv2.GaussianBlur(gray, (5, 5), 0), 10, 100)
     
     silhouette = find_cube_silhouette(gray)
 
