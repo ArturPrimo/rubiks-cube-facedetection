@@ -1,3 +1,13 @@
+"""
+File: face_outline.py
+Project: Rubik's Cube Face Detection
+Course: ECE 4554
+Author: Artur Primo
+Modified by: Marina Yamamoto Borges in December 7, 2026
+Date: December 6, 2026
+Description: Detect and outline a Rubik's Cube face in an image.
+"""
+
 import argparse
 from pathlib import Path
 import cv2
@@ -5,40 +15,60 @@ import numpy as np
 
 
 def find_cube_silhouette(gray):
-
-    #estimate the brightness of a plain background
     frame_edges = np.concatenate((gray[0], gray[-1], gray[:, 0], gray[:, -1]))
-    background = float(np.median(frame_edges)) #median brightness
-    #darker than 150, give up.
-    if background < 150:
-        return None
+    background = float(np.median(frame_edges))
+    center = gray[
+        gray.shape[0] // 3:2 * gray.shape[0] // 3,
+        gray.shape[1] // 3:2 * gray.shape[1] // 3,
+    ]
+    dark_foreground = float(np.median(center)) < background
 
-    #create a foreground mask
-    mask = cv2.inRange(gray, 0, int(background - 40))
     kernel_size = max(3, 2 * round(0.006 * min(gray.shape)) + 1) #making kernel scale with image
     kernel = np.ones((kernel_size, kernel_size), dtype=np.uint8)
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
 
-    #tracing boundaries of white regions in mask
-    contours, hierarchy = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    largest = None
+    for margin in range(40, 151, 10):
+        threshold = int(background - margin if dark_foreground else background + margin)
+        threshold = max(0, min(255, threshold))
+        if dark_foreground:
+            mask = cv2.inRange(gray, 0, threshold)
+        else:
+            mask = cv2.inRange(gray, threshold, 255)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+        contours, _ = cv2.findContours(
+            mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
+        )
 
-    #None when there are no white shapes to trace
-    if not contours:
+        candidates = []
+        for contour in contours:
+            x, y, width, height = cv2.boundingRect(contour)
+            if (
+                x == 0 or y == 0
+                or x + width >= gray.shape[1]
+                or y + height >= gray.shape[0]
+            ):
+                continue
+            hull_candidate = cv2.convexHull(contour)
+            area_ratio = cv2.contourArea(hull_candidate) / gray.size
+            if 0.035 <= area_ratio <= 0.85:
+                candidates.append((contour, hull_candidate))
+
+        if candidates:
+            largest = max(candidates, key=lambda item: cv2.contourArea(item[0]))[1]
+            break
+
+    if largest is None:
         return None
 
-    #contour with largest enclosed area
-    largest = max(contours, key=cv2.contourArea)
-    hull = cv2.convexHull(largest)
-    #fraction of photo occupied by the hull.
-    area_ratio = cv2.contourArea(hull) / gray.size
-    
-    #rejecting 3.5% lower or 85% higher hull  fractions
-    if not 0.035 <= area_ratio <= 0.85:
+    perimeter = cv2.arcLength(largest, True)
+    polygon = None
+    for epsilon in (0.01, 0.018, 0.04):
+        candidate = cv2.approxPolyDP(largest, epsilon * perimeter, True)
+        if len(candidate) in (4, 6):
+            polygon = candidate
+            break
+    if polygon is None:
         return None
-
-    perimeter = cv2.arcLength(hull, True) #True tells that outline is closed of hull
-    #1.8% tells how much of the simplified outline can deviate from the original one
-    polygon = cv2.approxPolyDP(hull, 0.018 * perimeter, True) 
     return polygon.reshape(-1, 2) #making each row (x, y)
 
 
@@ -107,6 +137,51 @@ def find_seam_junction(silhouette, edges):
     return best_junction, best_offset
 
 
+def find_two_face_split(silhouette, edges):
+    if len(silhouette) != 6:
+        return None
+
+    width, height = cv2.boundingRect(silhouette)[2:]
+    cube_size = min(width, height)
+    tolerance = max(2.0, 0.03 * cube_size)
+    edge_distance = cv2.distanceTransform(cv2.bitwise_not(edges), cv2.DIST_L2, 5)
+    fractions = np.linspace(0.08, 0.94, 48)
+    best_support = 0.55
+    best_face = None
+
+    for index in range(3):
+        start = silhouette[index]
+        end = silhouette[index + 3]
+        samples = start[None, :] + (end - start)[None, :] * fractions[:, None]
+        pixels = np.rint(samples).astype(np.int32)
+        distances = edge_distance[pixels[:, 1], pixels[:, 0]]
+        support = float(np.exp(-np.square(distances / tolerance)).mean())
+        if support <= best_support:
+            continue
+
+        first_face = np.array(
+            [silhouette[index], silhouette[(index + 1) % 6],
+             silhouette[(index + 2) % 6], silhouette[(index + 3) % 6]],
+            dtype=np.int32,
+        )
+        second_face = np.array(
+            [silhouette[(index + 3) % 6], silhouette[(index + 4) % 6],
+             silhouette[(index + 5) % 6], silhouette[index]],
+            dtype=np.int32,
+        )
+        faces = [
+            face for face in (first_face, second_face)
+            if cv2.isContourConvex(face)
+        ]
+        if not faces:
+            continue
+
+        best_support = support
+        best_face = max(faces, key=cv2.contourArea)
+
+    return best_face
+
+
 def order_corners(corners):
 
     #image based ordering:
@@ -127,7 +202,7 @@ def detect_outline(image):
     working_size = (max(1, round(width * scale)), max(1, round(height * scale)))
     resized = cv2.resize(image, working_size, interpolation=cv2.INTER_AREA)
     gray = cv2.cvtColor(resized, cv2.COLOR_BGR2GRAY)
-    edges = cv2.Canny(cv2.GaussianBlur(gray, (5, 5), 0), 50, 150)
+    edges = cv2.Canny(cv2.GaussianBlur(gray, (5, 5), 0), 10, 100)
     
     silhouette = find_cube_silhouette(gray)
 
@@ -139,22 +214,23 @@ def detect_outline(image):
         face = silhouette
     elif len(silhouette) == 6:
         junction, offset = find_seam_junction(silhouette, edges)
-        if junction is None:
-            return None, edges
-
-        #visible faces have three consecutive silhouette corners and the shared junction
-        #return face with the largest proj. area
         faces = []
-        for i in range(offset, offset + 6, 2):
-            face = np.array([
-                silhouette[i % 6], silhouette[(i + 1) % 6],
-                silhouette[(i + 2) % 6], junction,
-            ], dtype=np.int32)
-            if cv2.isContourConvex(face):
-                faces.append(face)
-        if not faces:
-            return None, edges
-        face = max(faces, key=cv2.contourArea)
+        if junction is not None:
+            #Visible faces have three consecutive silhouette corners and the shared junction.
+            for i in range(offset, offset + 6, 2):
+                candidate = np.array([
+                    silhouette[i % 6], silhouette[(i + 1) % 6],
+                    silhouette[(i + 2) % 6], junction,
+                ], dtype=np.int32)
+                if cv2.isContourConvex(candidate):
+                    faces.append(candidate)
+
+        if faces:
+            face = max(faces, key=cv2.contourArea)
+        else:
+            face = find_two_face_split(silhouette, edges)
+            if face is None:
+                return None, edges
     else:
         return None, edges
 

@@ -1,3 +1,12 @@
+"""
+File: face_normalization.py
+Project: Rubik's Cube Face Detection
+Course: ECE 4554
+Author: Artur Primo
+Date: December 6, 2026
+Description: Perspective-correct a detected face into a square image.
+"""
+
 import argparse
 from pathlib import Path
 import cv2
